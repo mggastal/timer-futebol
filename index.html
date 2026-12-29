@@ -29,6 +29,9 @@ label{flex:1;font-size:15px;color:#cfe6d8}
 input{display:block;width:100%;margin-top:6px;text-align:center;font-size:26px;font-weight:600;background:#fff;color:#0f3d26}
 #atalhos{gap:6px}
 #atalhos button{font-size:15px;white-space:nowrap}
+#blocoSons p{font-size:15px;color:#cfe6d8;margin-bottom:8px}
+#sons{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#sons button:first-child{grid-column:1/-1}
 #config{display:flex;flex-direction:column;gap:14px}
 [hidden]{display:none!important}
 small{font-size:14px;line-height:1.5;color:#cfe6d8}
@@ -48,10 +51,11 @@ small{font-size:14px;line-height:1.5;color:#cfe6d8}
   </div>
   <button id="iniciar">Iniciar</button>
   <div class="linha">
-    <button id="testar">Testar apito</button>
+    <button id="testar">Testar som</button>
     <button id="zerar" hidden>Encerrar</button>
   </div>
-  <small>Ele apita ao iniciar e depois a cada troca. Deixe o volume de mídia no máximo. Pode bloquear a tela, mas não feche o app nem abra outro áudio.</small>
+  <div id="blocoSons"><p>Som do alarme (toque para ouvir)</p><div id="sons"></div></div>
+  <small>O alarme toca ao iniciar e depois a cada troca. Deixe o volume de mídia no máximo. Pode bloquear a tela, mas não feche o app nem abra outro áudio.</small>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -78,22 +82,49 @@ function gerarApito() {
   }
   return s;
 }
-const apito = gerarApito();
+// Monta um som de 4 s a partir de uma função f(t) entre -1 e 1
+function gerar(f) {
+  const s = new Int16Array(TAXA * APITO_S);
+  for (let i = 0; i < s.length; i++) {
+    const t = i / TAXA;
+    s[i] = 32000 * Math.min(1, (APITO_S - t) / .05) * f(t);
+  }
+  return s;
+}
+const seno = (f, t) => Math.sin(2 * Math.PI * f * t);
+// Sino metálico: parciais desafinadas que somem aos poucos
+const sino = (f, t, queda) => [[1, 1], [2.01, .8], [2.76, .7], [4.1, .35]]
+  .reduce((v, [m, a]) => v + a * seno(f * m, t) * Math.exp(-t * queda * Math.sqrt(m)), 0);
+const naBatida = (t, ini, dur) => { const x = t - ini; return x < 0 || x > dur ? 0 : Math.min(1, x / .01, (dur - x) / .03); };
+const SONS = {
+  apito: ['Apito', gerarApito],
+  boxe: ['Gongo de boxe', () => gerar(t => Math.tanh(3 * [0, .35, .7, 1.6, 1.95, 2.3]
+    .reduce((v, b) => t < b ? v : v + sino(880, t - b, 1.8), 0)))],
+  trim: ['Campainha', () => gerar(t => [0, 1.3, 2.6].reduce((v, b) =>
+    v + naBatida(t, b, 1.1) * Math.tanh(4 * sino(1450, (t - b + 10) % (1 / 24), 14)), 0))],
+  sirene: ['Sirene', () => { let f = 0; return gerar(t => {
+    f += 2 * Math.PI * (1900 - 1100 * Math.cos(2 * Math.PI * t / 1)) / TAXA;
+    return Math.min(1, t / .01) * Math.tanh(4 * Math.sin(f)); }); }],
+  buzina: ['Buzina', () => gerar(t => [[0, .6], [.8, .6], [1.6, 2.2]].reduce((v, [b, d]) =>
+    v + naBatida(t, b, d) * Math.tanh(4 * (seno(466, t) + seno(587, t) + .8 * seno(932, t) + .7 * seno(2350, t))), 0))],
+};
+const prontos = {};
+const somDe = k => prontos[k] ||= SONS[k][1]();
 // Ruído inaudível: evita que caixas Bluetooth entrem em repouso no silêncio
 const silencio = Int16Array.from({ length: TAXA }, () => Math.round(Math.random() * 6 - 3));
 
-function criarWav(segundos) {
+function criarWav(segundos, som) {
   const bytes = segundos * TAXA * 2, h = new DataView(new ArrayBuffer(44));
   const txt = (p, s) => [...s].forEach((c, i) => h.setUint8(p + i, c.charCodeAt(0)));
   txt(0, 'RIFF'); h.setUint32(4, 36 + bytes, true); txt(8, 'WAVEfmt ');
   h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true);
   h.setUint32(24, TAXA, true); h.setUint32(28, TAXA * 2, true);
   h.setUint16(32, 2, true); h.setUint16(34, 16, true); txt(36, 'data'); h.setUint32(40, bytes, true);
-  return URL.createObjectURL(new Blob([h, apito, ...Array(segundos - APITO_S).fill(silencio)], { type: 'audio/wav' }));
+  return URL.createObjectURL(new Blob([h, somDe(som), ...Array(segundos - APITO_S).fill(silencio)], { type: 'audio/wav' }));
 }
 
 const audio = new Audio(); audio.loop = true;
-const teste = new Audio(criarWav(APITO_S));
+const teste = new Audio(); let som = 'apito';
 let ciclo = 300, ativo = false, querTocar = false, url = null;
 let tocado = 0, desde = null; // tempo real tocado, para contar trocas mesmo com a tela apagada
 
@@ -106,15 +137,25 @@ function definir(s) {
   try { localStorage.setItem('ciclo', ciclo); } catch {}
   desenhar();
 }
+const testes = {};
+function escolherSom(k) {
+  som = k;
+  try { localStorage.setItem('som', k); } catch {}
+  document.querySelectorAll('#sons button').forEach(b => b.setAttribute('aria-pressed', b.dataset.k === k));
+}
+function testar() {
+  teste.src = testes[som] ||= criarWav(APITO_S, som);
+  teste.play().catch(() => {});
+}
 function desenhar() {
   const pos = ativo ? audio.currentTime : 0;
   $('tempo').textContent = fmt(Math.min(ciclo, Math.max(0, Math.ceil(ciclo - pos))));
   const trocas = Math.max(0, Math.round((total() - pos) / ciclo));
-  const info = !ativo ? 'Apita a cada ' + fmt(ciclo)
+  const info = !ativo ? 'Toca a cada ' + fmt(ciclo)
     : (audio.paused ? 'Pausado. ' : '') + 'Trocas: ' + trocas;
   if ($('info').textContent !== info) $('info').textContent = info;
   $('iniciar').textContent = !ativo ? 'Iniciar' : audio.paused ? 'Continuar' : 'Pausar';
-  $('config').hidden = ativo; $('testar').hidden = ativo; $('zerar').hidden = !ativo;
+  $('config').hidden = ativo; $('testar').hidden = $('blocoSons').hidden = ativo; $('zerar').hidden = !ativo;
   telaBloqueada();
   document.querySelectorAll('#atalhos button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s == ciclo));
 }
@@ -147,7 +188,7 @@ async function tocar(auto) {
 function iniciar() {
   teste.pause();
   if (url) URL.revokeObjectURL(url);
-  audio.src = url = criarWav(ciclo);
+  audio.src = url = criarWav(ciclo, som);
   tocado = 0; desde = null; ativo = true;
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({
@@ -178,7 +219,14 @@ for (const m of [3, 4, 5, 7, 10]) {
 $('min').onchange = $('seg').onchange = () => definir(+$('min').value * 60 + +$('seg').value);
 $('iniciar').onclick = () => !ativo ? iniciar() : audio.paused ? tocar() : pausar();
 $('zerar').onclick = () => confirm('Encerrar o timer?') && encerrar();
-$('testar').onclick = () => { teste.currentTime = 0; teste.play(); };
+$('testar').onclick = testar;
+for (const k in SONS) {
+  const b = document.createElement('button');
+  b.textContent = SONS[k][0]; b.dataset.k = k; b.onclick = () => { escolherSom(k); testar(); };
+  $('sons').append(b);
+}
+let somSalvo; try { somSalvo = localStorage.getItem('som'); } catch {}
+escolherSom(Object.hasOwn(SONS, somSalvo) ? somSalvo : 'apito');
 setInterval(() => ativo && desenhar(), 250);
 setInterval(retomar, 3000);
 document.addEventListener('visibilitychange', () => { retomar(); desenhar(); });
