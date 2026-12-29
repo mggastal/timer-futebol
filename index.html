@@ -21,12 +21,14 @@ main{width:100%;max-width:400px;display:flex;flex-direction:column;gap:20px}
 #info{font-size:18px;color:#cfe6d8;min-height:1.4em}
 .linha{display:flex;gap:10px}
 button,input{font:inherit;border-radius:12px;border:0;min-height:52px}
-button{flex:1;cursor:pointer;background:#1d5a3b;color:#fff;font-size:17px;font-weight:600}
+button{flex:1;min-width:0;padding:0 4px;cursor:pointer;background:#1d5a3b;color:#fff;font-size:17px;font-weight:600}
 button[aria-pressed=true]{background:#fff;color:#0f3d26}
 #iniciar{background:#ffd23f;color:#1c1c1c;font-size:24px;min-height:80px}
 button:focus-visible,input:focus-visible{outline:3px solid #ffd23f;outline-offset:2px}
 label{flex:1;font-size:15px;color:#cfe6d8}
 input{display:block;width:100%;margin-top:6px;text-align:center;font-size:26px;font-weight:600;background:#fff;color:#0f3d26}
+#atalhos{gap:6px}
+#atalhos button{font-size:15px;white-space:nowrap}
 #config{display:flex;flex-direction:column;gap:14px}
 [hidden]{display:none!important}
 small{font-size:14px;line-height:1.5;color:#cfe6d8}
@@ -92,7 +94,7 @@ function criarWav(segundos) {
 
 const audio = new Audio(); audio.loop = true;
 const teste = new Audio(criarWav(APITO_S));
-let ciclo = 300, ativo = false, url = null;
+let ciclo = 300, ativo = false, querTocar = false, url = null;
 let tocado = 0, desde = null; // tempo real tocado, para contar trocas mesmo com a tela apagada
 
 const fmt = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
@@ -115,9 +117,10 @@ function desenhar() {
   $('config').hidden = ativo; $('testar').hidden = ativo; $('zerar').hidden = !ativo;
   document.querySelectorAll('#atalhos button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s == ciclo));
 }
-async function tocar() {
+async function tocar(auto) {
+  querTocar = true;
   try { await audio.play(); }
-  catch (e) { if (e.name !== 'AbortError') { desenhar(); alert('O celular bloqueou o som. Toque em Continuar.'); } }
+  catch (e) { if (!auto && e.name !== 'AbortError') { desenhar(); alert('O celular bloqueou o som. Toque em Continuar.'); } }
 }
 function iniciar() {
   teste.pause();
@@ -131,27 +134,31 @@ function iniciar() {
   }
   tocar();
 }
-function encerrar() { ativo = false; audio.pause(); tocado = 0; desde = null; desenhar(); }
+function pausar() { querTocar = false; audio.pause(); }
+// Se o sistema interromper (ligação, outro app, fone desconectado), tenta voltar sozinho
+function retomar() { if (ativo && querTocar && audio.paused) tocar(true); }
+function encerrar() { ativo = false; querTocar = false; audio.pause(); tocado = 0; desde = null; desenhar(); }
 
 // Eventos do próprio áudio: cobrem também ligação recebida e botões da tela bloqueada
 audio.addEventListener('playing', () => { if (desde === null) desde = Date.now(); desenhar(); });
-audio.addEventListener('pause', () => { if (ativo) tocado = total(); desde = null; desenhar(); });
+audio.addEventListener('pause', () => { if (ativo) tocado = total(); desde = null; desenhar(); setTimeout(retomar, 1000); });
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('play', () => ativo && tocar());
-  navigator.mediaSession.setActionHandler('pause', () => audio.pause());
+  navigator.mediaSession.setActionHandler('pause', pausar);
 }
 
-for (const m of [3, 5, 7, 10]) {
+for (const m of [3, 4, 5, 7, 10]) {
   const b = document.createElement('button');
   b.textContent = m + ' min'; b.dataset.s = m * 60; b.onclick = () => definir(m * 60);
   $('atalhos').append(b);
 }
 $('min').onchange = $('seg').onchange = () => definir(+$('min').value * 60 + +$('seg').value);
-$('iniciar').onclick = () => !ativo ? iniciar() : audio.paused ? tocar() : audio.pause();
+$('iniciar').onclick = () => !ativo ? iniciar() : audio.paused ? tocar() : pausar();
 $('zerar').onclick = () => confirm('Encerrar o timer?') && encerrar();
 $('testar').onclick = () => { teste.currentTime = 0; teste.play(); };
 setInterval(() => ativo && desenhar(), 250);
-document.addEventListener('visibilitychange', desenhar);
+setInterval(retomar, 3000);
+document.addEventListener('visibilitychange', () => { retomar(); desenhar(); });
 
 let salvo; try { salvo = +localStorage.getItem('ciclo'); } catch {}
 definir(salvo || 300);
