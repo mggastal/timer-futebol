@@ -115,7 +115,29 @@ function desenhar() {
   if ($('info').textContent !== info) $('info').textContent = info;
   $('iniciar').textContent = !ativo ? 'Iniciar' : audio.paused ? 'Continuar' : 'Pausar';
   $('config').hidden = ativo; $('testar').hidden = ativo; $('zerar').hidden = !ativo;
+  telaBloqueada();
   document.querySelectorAll('#atalhos button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s == ciclo));
+}
+// Cartão da tela bloqueada: contagem no título e barra de progresso do sistema.
+// Altera só o título (sem recriar o cartão) para a imagem não piscar.
+let ultimaPos = 0;
+function telaBloqueada() {
+  const ms = navigator.mediaSession;
+  if (!ativo || !ms || !ms.metadata) return;
+  const pos = audio.currentTime;
+  const trocas = Math.max(0, Math.round((total() - pos) / ciclo));
+  const titulo = (audio.paused ? 'Pausado: ' : 'Próxima troca: ') + $('tempo').textContent;
+  const sub = 'Trocas: ' + trocas + ' (a cada ' + fmt(ciclo) + ')';
+  if (ms.metadata.title !== titulo) ms.metadata.title = titulo;
+  if (ms.metadata.artist !== sub) ms.metadata.artist = sub;
+  if (pos < ultimaPos) posicao(); // o áudio recomeçou: zera a barra
+  ultimaPos = pos;
+}
+function posicao() {
+  const ms = navigator.mediaSession;
+  if (!ativo || !ms) return;
+  ms.playbackState = audio.paused ? 'paused' : 'playing';
+  try { ms.setPositionState({ duration: ciclo, playbackRate: 1, position: Math.min(ciclo, audio.currentTime) }); } catch {}
 }
 async function tocar(auto) {
   querTocar = true;
@@ -140,8 +162,9 @@ function retomar() { if (ativo && querTocar && audio.paused) tocar(true); }
 function encerrar() { ativo = false; querTocar = false; audio.pause(); tocado = 0; desde = null; desenhar(); }
 
 // Eventos do próprio áudio: cobrem também ligação recebida e botões da tela bloqueada
-audio.addEventListener('playing', () => { if (desde === null) desde = Date.now(); desenhar(); });
-audio.addEventListener('pause', () => { if (ativo) tocado = total(); desde = null; desenhar(); setTimeout(retomar, 1000); });
+audio.addEventListener('playing', () => { if (desde === null) desde = Date.now(); desenhar(); posicao(); });
+audio.addEventListener('timeupdate', () => ativo && desenhar());
+audio.addEventListener('pause', () => { if (ativo) tocado = total(); desde = null; desenhar(); posicao(); setTimeout(retomar, 1000); });
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('play', () => ativo && tocar());
   navigator.mediaSession.setActionHandler('pause', pausar);
