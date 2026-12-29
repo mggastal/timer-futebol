@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Timer de Troca</title>
+<meta name="theme-color" content="#0f3d26">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Timer Troca">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+*{box-sizing:border-box;margin:0}
+body{min-height:100dvh;background:#0f3d26;color:#fff;font-family:system-ui,-apple-system,Roboto,sans-serif;
+display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;text-align:center;
+padding:max(20px,env(safe-area-inset-top)) 20px max(20px,env(safe-area-inset-bottom));touch-action:manipulation}
+h1{font-size:18px;font-weight:600}
+main{width:100%;max-width:400px;display:flex;flex-direction:column;gap:20px}
+#tempo{font-size:min(28vw,120px);font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
+#info{font-size:18px;color:#cfe6d8;min-height:1.4em}
+.linha{display:flex;gap:10px}
+button,input{font:inherit;border-radius:12px;border:0;min-height:52px}
+button{flex:1;cursor:pointer;background:#1d5a3b;color:#fff;font-size:17px;font-weight:600}
+button[aria-pressed=true]{background:#fff;color:#0f3d26}
+#iniciar{background:#ffd23f;color:#1c1c1c;font-size:24px;min-height:80px}
+button:focus-visible,input:focus-visible{outline:3px solid #ffd23f;outline-offset:2px}
+label{flex:1;font-size:15px;color:#cfe6d8}
+input{display:block;width:100%;margin-top:6px;text-align:center;font-size:26px;font-weight:600;background:#fff;color:#0f3d26}
+#config{display:flex;flex-direction:column;gap:14px}
+[hidden]{display:none!important}
+small{font-size:14px;line-height:1.5;color:#cfe6d8}
+</style>
+</head>
+<body>
+<h1>Timer de Troca</h1>
+<main>
+  <div id="tempo" role="timer">05:00</div>
+  <div id="info" aria-live="polite"></div>
+  <div id="config">
+    <div class="linha" id="atalhos"></div>
+    <div class="linha">
+      <label>Minutos<input id="min" type="number" inputmode="numeric" min="0" max="30"></label>
+      <label>Segundos<input id="seg" type="number" inputmode="numeric" min="0" max="59"></label>
+    </div>
+  </div>
+  <button id="iniciar">Iniciar</button>
+  <div class="linha">
+    <button id="testar">Testar apito</button>
+    <button id="zerar" hidden>Encerrar</button>
+  </div>
+  <small>Ele apita ao iniciar e depois a cada troca. Deixe o volume de mídia no máximo. Pode bloquear a tela, mas não feche o app nem abra outro áudio.</small>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const TAXA = 16000, MINIMO = 10, MAXIMO = 1800, APITO_S = 4;
+
+// O ciclo inteiro é uma faixa de áudio em loop (apito + quase silêncio).
+// O sistema a trata como música, então ela segue tocando com a tela bloqueada,
+// coisa que setTimeout/setInterval não garantem.
+function gerarApito() {
+  const s = new Int16Array(TAXA * APITO_S);
+  const sopros = [[0, .7], [.9, .7], [1.8, 1.9]];
+  for (const [ini, dur] of sopros) {
+    let f1 = 0, f2 = 0;
+    for (let i = 0, n = dur * TAXA; i < n; i++) {
+      const t = i / TAXA;
+      const trinado = Math.sin(2 * Math.PI * 38 * t);
+      f1 += 2 * Math.PI * (2950 + 130 * trinado) / TAXA;
+      f2 += 2 * Math.PI * (3350 + 130 * trinado) / TAXA;
+      const env = Math.min(1, t / .015, (dur - t) / .04);
+      // tanh satura a onda: mais energia média, logo mais volume percebido
+      const v = Math.tanh(3 * (Math.sin(f1) + .7 * Math.sin(f2)));
+      s[Math.floor(ini * TAXA) + i] = 32000 * env * (.88 + .12 * trinado) * v;
+    }
+  }
+  return s;
+}
+const apito = gerarApito();
+// Ruído inaudível: evita que caixas Bluetooth entrem em repouso no silêncio
+const silencio = Int16Array.from({ length: TAXA }, () => Math.round(Math.random() * 6 - 3));
+
+function criarWav(segundos) {
+  const bytes = segundos * TAXA * 2, h = new DataView(new ArrayBuffer(44));
+  const txt = (p, s) => [...s].forEach((c, i) => h.setUint8(p + i, c.charCodeAt(0)));
+  txt(0, 'RIFF'); h.setUint32(4, 36 + bytes, true); txt(8, 'WAVEfmt ');
+  h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true);
+  h.setUint32(24, TAXA, true); h.setUint32(28, TAXA * 2, true);
+  h.setUint16(32, 2, true); h.setUint16(34, 16, true); txt(36, 'data'); h.setUint32(40, bytes, true);
+  return URL.createObjectURL(new Blob([h, apito, ...Array(segundos - APITO_S).fill(silencio)], { type: 'audio/wav' }));
+}
+
+const audio = new Audio(); audio.loop = true;
+const teste = new Audio(criarWav(APITO_S));
+let ciclo = 300, ativo = false, url = null;
+let tocado = 0, desde = null; // tempo real tocado, para contar trocas mesmo com a tela apagada
+
+const fmt = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+const total = () => tocado + (desde === null ? 0 : (Date.now() - desde) / 1000);
+
+function definir(s) {
+  ciclo = Math.min(MAXIMO, Math.max(MINIMO, Math.round(s) || 0));
+  $('min').value = Math.floor(ciclo / 60); $('seg').value = ciclo % 60;
+  try { localStorage.setItem('ciclo', ciclo); } catch {}
+  desenhar();
+}
+function desenhar() {
+  const pos = ativo ? audio.currentTime : 0;
+  $('tempo').textContent = fmt(Math.min(ciclo, Math.max(0, Math.ceil(ciclo - pos))));
+  const trocas = Math.max(0, Math.round((total() - pos) / ciclo));
+  const info = !ativo ? 'Apita a cada ' + fmt(ciclo)
+    : (audio.paused ? 'Pausado. ' : '') + 'Trocas: ' + trocas;
+  if ($('info').textContent !== info) $('info').textContent = info;
+  $('iniciar').textContent = !ativo ? 'Iniciar' : audio.paused ? 'Continuar' : 'Pausar';
+  $('config').hidden = ativo; $('testar').hidden = ativo; $('zerar').hidden = !ativo;
+  document.querySelectorAll('#atalhos button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s == ciclo));
+}
+async function tocar() {
+  try { await audio.play(); }
+  catch (e) { if (e.name !== 'AbortError') { desenhar(); alert('O celular bloqueou o som. Toque em Continuar.'); } }
+}
+function iniciar() {
+  teste.pause();
+  if (url) URL.revokeObjectURL(url);
+  audio.src = url = criarWav(ciclo);
+  tocado = 0; desde = null; ativo = true;
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: 'Troca a cada ' + fmt(ciclo), artist: 'Timer de Troca',
+      artwork: [{ src: 'icon-512.png', sizes: '512x512', type: 'image/png' }] });
+  }
+  tocar();
+}
+function encerrar() { ativo = false; audio.pause(); tocado = 0; desde = null; desenhar(); }
+
+// Eventos do próprio áudio: cobrem também ligação recebida e botões da tela bloqueada
+audio.addEventListener('playing', () => { if (desde === null) desde = Date.now(); desenhar(); });
+audio.addEventListener('pause', () => { if (ativo) tocado = total(); desde = null; desenhar(); });
+if ('mediaSession' in navigator) {
+  navigator.mediaSession.setActionHandler('play', () => ativo && tocar());
+  navigator.mediaSession.setActionHandler('pause', () => audio.pause());
+}
+
+for (const m of [3, 5, 7, 10]) {
+  const b = document.createElement('button');
+  b.textContent = m + ' min'; b.dataset.s = m * 60; b.onclick = () => definir(m * 60);
+  $('atalhos').append(b);
+}
+$('min').onchange = $('seg').onchange = () => definir(+$('min').value * 60 + +$('seg').value);
+$('iniciar').onclick = () => !ativo ? iniciar() : audio.paused ? tocar() : audio.pause();
+$('zerar').onclick = () => confirm('Encerrar o timer?') && encerrar();
+$('testar').onclick = () => { teste.currentTime = 0; teste.play(); };
+setInterval(() => ativo && desenhar(), 250);
+document.addEventListener('visibilitychange', desenhar);
+
+let salvo; try { salvo = +localStorage.getItem('ciclo'); } catch {}
+definir(salvo || 300);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
